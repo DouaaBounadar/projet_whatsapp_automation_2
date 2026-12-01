@@ -8,3 +8,7 @@ venv/
 *.mp4
 credentials/
 .env
+
+*.mp4
+credentials/
+.env

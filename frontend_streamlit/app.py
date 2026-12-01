@@ -22,12 +22,14 @@ def _load_clients_df_cached() -> pd.DataFrame:
 
 
 def _highlight_status_rows(row: pd.Series) -> list[str]:
-    status = row.get("Statut")
-    if status == "À_Envoyer":
-        return ["background-color: #fff4cc"] * len(row)
-    if status == "Déjà_Envoyé":
-        return ["background-color: #e2f4e8"] * len(row)
-    return [""] * len(row)
+    statut = str(row.get("Statut", "")).strip()
+    if statut == "À_Envoyer":
+        style = "background-color: #fef08a; color: #111827; font-weight: 500;"
+    elif statut == "Déjà_Envoyé":
+        style = "background-color: #bbf7d0; color: #111827; font-weight: 500;"
+    else:
+        style = "background-color: #1f2937; color: #f9fafb;"
+    return [style] * len(row)
 
 
 title_column, refresh_column = st.columns([5, 1])
