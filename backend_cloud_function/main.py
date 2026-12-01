@@ -22,9 +22,9 @@ def run_automation(request: Request) -> Response | tuple[Response, int]:
             {
                 "analyses": 0,
                 "envoyes": 0,
-                "passages_a_appeler": 0,
-                "erreurs": 1,
-                "details_erreurs": [str(exc)],
+                "ignores_vides": 0,
+                "quota_mensuel_utilise": 0,
+                "erreurs": [str(exc)],
             }
         ), 500
 

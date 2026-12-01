@@ -1,7 +1,6 @@
 """Connexion et opérations de base sur Google Sheets."""
 
 import os
-from datetime import datetime
 from pathlib import Path
 from typing import Any
 
@@ -102,20 +101,17 @@ def get_all_clients() -> list[dict[str, Any]]:
 def update_client(
     row_index: int,
     statut: str | None = None,
-    niveau_relance: int | str | None = None,
-    update_date: bool = True,
+    date_envoi: str | None = None,
 ) -> None:
-    """Met à jour les champs fournis sur une ligne client précise."""
+    """Met à jour le statut et/ou la date d'envoi d'une ligne client."""
     if row_index < 2:
         raise ValueError("row_index doit désigner une ligne de données (>= 2).")
 
-    updates: dict[str, str | int] = {}
+    updates: dict[str, str] = {}
     if statut is not None:
         updates["Statut"] = statut
-    if niveau_relance is not None:
-        updates["Niveau_Relance"] = niveau_relance
-    if update_date:
-        updates["Date_Mise_A_Jour"] = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    if date_envoi is not None:
+        updates["Date_Envoi"] = date_envoi
     if not updates:
         return
 
@@ -135,12 +131,10 @@ def update_client(
 
 if __name__ == "__main__":
     expected_columns = {
-        "Entreprise",
         "Telephone",
-        "Nom_Client",
         "Statut",
-        "Date_Mise_A_Jour",
-        "Niveau_Relance",
+        "Message",
+        "Date_Envoi",
     }
 
     worksheet = get_worksheet()
@@ -159,4 +153,4 @@ if __name__ == "__main__":
         print(client)
 
     # Exemple explicite, à décommenter uniquement pour effectuer une modification :
-    # update_client(row_index=2, statut="Contacté", niveau_relance=1)
+    # update_client(row_index=2, statut="Déjà_Envoyé", date_envoi="30/11/2026 15:30")

@@ -5,6 +5,7 @@ import os
 import re
 from pathlib import Path
 from typing import Any
+from urllib.parse import unquote, urlparse
 
 import requests
 from dotenv import load_dotenv
@@ -118,6 +119,142 @@ def send_text_message(telephone: str, message_text: str) -> dict[str, Any]:
         "text": {"body": message_text},
     }
     return _send_payload(telephone, payload)
+
+
+def _upload_media_to_meta(source: str, expected_kind: str) -> str:
+    """Télécharge ou lit un média puis l'envoie à l'endpoint Meta /media."""
+    media_kind = expected_kind.strip().lower()
+    if media_kind not in {"pdf", "image", "video"}:
+        raise ValueError(f"Type de média non pris en charge : {expected_kind!r}.")
+
+    content_type = ""
+    if source.lower().startswith(("http://", "https://")):
+        download_response = requests.get(
+            source,
+            timeout=_REQUEST_TIMEOUT_SECONDS,
+        )
+        download_response.raise_for_status()
+        file_data = download_response.content
+        download_url = getattr(download_response, "url", source)
+        filename = Path(unquote(urlparse(download_url).path)).name
+        content_type = (
+            getattr(download_response, "headers", {})
+            .get("Content-Type", "")
+            .split(";", maxsplit=1)[0]
+            .strip()
+            .lower()
+        )
+        file_suffix = Path(filename).suffix.lower()
+    else:
+        file_path = Path(source)
+        file_data = file_path.read_bytes()
+        filename = file_path.name
+        file_suffix = file_path.suffix.lower()
+
+    if media_kind == "pdf":
+        mime_type = "application/pdf"
+    elif media_kind == "video":
+        mime_type = "video/mp4"
+    else:
+        image_mime_types = {
+            ".jpg": "image/jpeg",
+            ".jpeg": "image/jpeg",
+            ".png": "image/png",
+        }
+        signature_mime_type = (
+            "image/png"
+            if file_data.startswith(b"\x89PNG\r\n\x1a\n")
+            else "image/jpeg"
+            if file_data.startswith(b"\xff\xd8\xff")
+            else None
+        )
+        mime_type = (
+            content_type
+            if content_type in {"image/jpeg", "image/png"}
+            else signature_mime_type or image_mime_types.get(file_suffix)
+        )
+        if mime_type is None:
+            raise ValueError(
+                "Le type d'image doit être identifiable comme JPEG ou PNG."
+            )
+
+    if not filename:
+        filename = {
+            "pdf": "document.pdf",
+            "image": "image.png" if mime_type == "image/png" else "image.jpg",
+            "video": "video.mp4",
+        }[media_kind]
+
+    token, messages_endpoint = _get_api_configuration()
+    media_endpoint = f"{messages_endpoint.rsplit('/', maxsplit=1)[0]}/media"
+    response = requests.post(
+        media_endpoint,
+        headers={"Authorization": f"Bearer {token}"},
+        files={"file": (filename, file_data, mime_type)},
+        data={"messaging_product": "whatsapp"},
+        timeout=_REQUEST_TIMEOUT_SECONDS,
+    )
+    response.raise_for_status()
+    response_data = response.json()
+    media_id = response_data.get("id") if isinstance(response_data, dict) else None
+    if not isinstance(media_id, str) or not media_id:
+        raise ValueError("La réponse de l'upload Meta ne contient pas d'identifiant.")
+    return media_id
+
+
+def send_media_message(to: str, msg_type: str, content: str) -> dict[str, Any]:
+    """Envoie un message texte, un lien ou un média via l'API WhatsApp Cloud."""
+    normalized_type = msg_type.strip().lower()
+    if not content.strip():
+        return {
+            "success": False,
+            "response": {"error": "Le contenu du message ne peut pas être vide."},
+        }
+
+    upload_kind: str | None = None
+    if normalized_type == "texte":
+        message_type = "text"
+        message_content = {"body": content}
+    elif normalized_type == "lien":
+        message_type = "text"
+        message_content = {"body": content, "preview_url": True}
+    elif normalized_type == "pdf":
+        message_type = "document"
+        upload_kind = "pdf"
+        message_content = {"filename": "document.pdf"}
+    elif normalized_type == "image":
+        message_type = "image"
+        upload_kind = "image"
+        message_content = {}
+    elif normalized_type == "video":
+        message_type = "video"
+        upload_kind = "video"
+        message_content = {}
+    else:
+        return {
+            "success": False,
+            "response": {"error": f"Type de message non pris en charge : {msg_type!r}."},
+        }
+
+    if upload_kind is not None:
+        try:
+            media_id = _upload_media_to_meta(content, upload_kind)
+        except (
+            OSError,
+            ValueError,
+            requests.exceptions.RequestException,
+        ) as exc:
+            error = f"Impossible de téléverser le média vers Meta : {exc}"
+            logger.error("%s", error)
+            return {"success": False, "response": {"error": error}}
+        message_content["id"] = media_id
+
+    payload = {
+        "messaging_product": "whatsapp",
+        "type": message_type,
+        message_type: message_content,
+    }
+    return _send_payload(to, payload)
 
 
 def send_template_message(

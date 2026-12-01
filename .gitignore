@@ -4,3 +4,7 @@ credentials/
 __pycache__/
 venv/
 .venv/
+
+*.mp4
+credentials/
+.env

@@ -1,19 +1,17 @@
-"""Tableau de bord commercial Streamlit."""
+"""Tableau de bord des envois WhatsApp."""
 
 import pandas as pd
 import streamlit as st
 
 from data_manager import (
+    filter_by_message_types,
     filter_by_statuses,
     get_dashboard_metrics,
     load_clients_df,
-    trigger_promo_campaign,
 )
 
-URGENT_STATUSES = {"À_Appeler", "Devis_À_Valider", "Devis_Refusé"}
-
 st.set_page_config(
-    page_title="Tableau de Bord Commercial",
+    page_title="Tableau de bord des envois",
     layout="wide",
 )
 
@@ -23,17 +21,19 @@ def _load_clients_df_cached() -> pd.DataFrame:
     return load_clients_df()
 
 
-def _highlight_urgent_rows(row: pd.Series) -> list[str]:
+def _highlight_status_rows(row: pd.Series) -> list[str]:
     status = row.get("Statut")
-    if isinstance(status, str) and status in URGENT_STATUSES:
-        return ["background-color: #ffe2e2; color: #5c1111"] * len(row)
+    if status == "À_Envoyer":
+        return ["background-color: #fff4cc"] * len(row)
+    if status == "Déjà_Envoyé":
+        return ["background-color: #e2f4e8"] * len(row)
     return [""] * len(row)
 
 
 title_column, refresh_column = st.columns([5, 1])
 with title_column:
-    st.title("Tableau de Bord Commercial")
-    st.caption("Suivi des devis, des relances et des opportunités commerciales.")
+    st.title("Tableau de bord des envois WhatsApp")
+    st.caption("Suivi des messages texte et multimédias depuis Google Sheets.")
 with refresh_column:
     st.write("")
     if st.button("🔄 Actualiser les données", width="stretch"):
@@ -43,73 +43,33 @@ with refresh_column:
 try:
     clients_df = _load_clients_df_cached()
 except Exception as exc:
-    st.error(f"Impossible de charger les clients depuis Google Sheets : {exc}")
+    st.error(f"Impossible de charger les messages depuis Google Sheets : {exc}")
     st.stop()
 
 metrics = get_dashboard_metrics(clients_df)
-kpi_columns = st.columns(4)
-kpi_columns[0].metric("Total clients", metrics["total_clients"])
-kpi_columns[1].metric("Devis à valider", metrics["devis_a_valider"])
-kpi_columns[2].metric("Clients à appeler", metrics["clients_a_appeler"])
-kpi_columns[3].metric(
-    "Éligibles aux offres promo", metrics["clients_eligibles_promo"]
+kpi_columns = st.columns(3)
+kpi_columns[0].metric("Messages à envoyer", metrics["messages_a_envoyer"])
+kpi_columns[1].metric("Messages déjà envoyés", metrics["messages_deja_envoyes"])
+kpi_columns[2].metric("Lignes vides ignorées", metrics["lignes_vides_ignorees"])
+
+quota_used = metrics["quota_mensuel_utilise"]
+quota_limit = metrics["quota_mensuel_max"]
+quota_label = f"{quota_used:,}".replace(",", " ")
+st.progress(
+    min(quota_used / quota_limit, 1.0),
+    text=f"{quota_label} / 1 000 messages envoyés ce mois-ci",
 )
 
-st.divider()
-st.header("Alertes urgentes")
-
-validation_clients = filter_by_statuses(clients_df, ["Devis_À_Valider"])
-if not validation_clients.empty:
-    st.error(f"⚠️ {len(validation_clients)} Devis à valider urgemment")
-    st.dataframe(validation_clients, width="stretch", hide_index=True)
-
-call_clients = filter_by_statuses(clients_df, ["À_Appeler"])
-if not call_clients.empty:
-    st.warning(f"📞 {len(call_clients)} Client(s) à appeler par téléphone")
-    st.dataframe(call_clients, width="stretch", hide_index=True)
-
-refused_clients = filter_by_statuses(clients_df, ["Devis_Refusé"])
-if not refused_clients.empty:
-    st.error(f"❌ {len(refused_clients)} Devis refusé(s) à traiter")
-    st.dataframe(refused_clients, width="stretch", hide_index=True)
-
-st.divider()
-st.header("Campagne promotionnelle")
-st.write(
-    f"Clients ciblés : **{metrics['clients_eligibles_promo']}** "
-    "(devis acceptés ou refusés)."
-)
-
-template_column, language_column = st.columns(2)
-with template_column:
-    template_name = st.text_input(
-        "Nom du modèle Meta validé",
-        value="nouvelles_offres",
+if metrics["lignes_vides_ignorees"]:
+    st.warning(
+        f"{metrics['lignes_vides_ignorees']} ligne(s) « À_Envoyer » sans message "
+        "seront ignorées."
     )
-with language_column:
-    language_code = st.text_input("Code langue", value="fr")
-
-if st.button(
-    "Envoyer les nouvelles offres",
-    type="primary",
-    disabled=metrics["clients_eligibles_promo"] == 0,
-):
-    try:
-        campaign_result = trigger_promo_campaign(
-            template_name.strip(),
-            language_code.strip() or "fr",
-        )
-        st.success(
-            f"Campagne terminée : {campaign_result.get('envoyés', 0)} message(s) "
-            f"envoyé(s), {campaign_result.get('échecs', 0)} échec(s)."
-        )
-    except Exception as exc:
-        st.error(f"Échec de la campagne promotionnelle : {exc}")
 
 st.divider()
-st.header("Base complète des clients")
+st.header("Dataset des messages")
 
-filter_column, search_column = st.columns([2, 3])
+filter_column, type_column, search_column = st.columns([2, 2, 3])
 with filter_column:
     available_statuses = sorted(
         clients_df["Statut"].dropna().astype(str).unique().tolist()
@@ -119,13 +79,23 @@ with filter_column:
         options=available_statuses,
         default=available_statuses,
     )
+with type_column:
+    available_types = sorted(
+        clients_df["Type_Message"].dropna().astype(str).unique().tolist()
+    )
+    selected_types = st.multiselect(
+        "Filtrer par type de message",
+        options=available_types,
+        default=available_types,
+    )
 with search_column:
-    search_text = st.text_input("Rechercher par entreprise ou nom du client")
+    search_text = st.text_input("Rechercher par client ou contenu")
 
 filtered_clients = filter_by_statuses(clients_df, selected_statuses)
+filtered_clients = filter_by_message_types(filtered_clients, selected_types)
 if search_text.strip():
     search_mask = pd.Series(False, index=filtered_clients.index)
-    for column in ("Entreprise", "Nom_Client"):
+    for column in ("Nom_Client", "Message"):
         if column in filtered_clients.columns:
             search_mask |= filtered_clients[column].astype("string").str.contains(
                 search_text.strip(),
@@ -135,9 +105,9 @@ if search_text.strip():
             )
     filtered_clients = filtered_clients.loc[search_mask]
 
-st.caption(f"{len(filtered_clients)} client(s) affiché(s).")
+st.caption(f"{len(filtered_clients)} message(s) affiché(s).")
 st.dataframe(
-    filtered_clients.style.apply(_highlight_urgent_rows, axis=1),
+    filtered_clients.style.apply(_highlight_status_rows, axis=1),
     width="stretch",
     hide_index=True,
 )

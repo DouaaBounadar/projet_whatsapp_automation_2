@@ -1,10 +1,10 @@
 # Automatisation WhatsApp, Google Sheets et Streamlit
 
-Ce projet constitue la base d'une application d'automatisation reliant WhatsApp, Google Sheets et une interface Streamlit. Les intégrations Google Sheets et WhatsApp sont amorcées ; l'orchestration et l'interface restent à implémenter.
+Ce projet relie WhatsApp Cloud, Google Sheets et un tableau de bord Streamlit. Le backend peut traiter un dataset de messages multimédias avec un plafond mensuel configuré à 1 000 envois.
 
 ## Architecture
 
-- **`backend_cloud_function/`** : backend destiné à Google Cloud Functions. `main.py` expose le point d'entrée HTTP ; `rules_engine.py` applique les règles de relance ; `messages_templates.py` centralise les textes ; `whatsapp_api.py` et `sheets_api.py` gèrent les intégrations avec Meta et Google Sheets.
+- **`backend_cloud_function/`** : backend destiné à Google Cloud Functions. `main.py` expose le point d'entrée HTTP ; `rules_engine.py` traite les messages à envoyer et le quota mensuel ; `whatsapp_api.py` gère les messages texte, liens, PDF, images et vidéos ainsi que les modèles Meta ; `sheets_api.py` gère Google Sheets.
 - **`frontend_streamlit/`** : tableau de bord commercial Streamlit dans `app.py` ; `data_manager.py` centralise l'accès aux données et les métriques.
 - **Google Sheets** : stockage et consultation des données partagées entre les composants.
 - **`credentials/`** : modèles locaux pour les paramètres d'environnement et le compte de service Google. Ce dossier est ignoré par Git ; ne publiez jamais de vrais identifiants.
@@ -17,6 +17,7 @@ projet_whatsapp_automation/
 │   ├── rules_engine.py
 │   ├── sheets_api.py
 │   ├── whatsapp_api.py
+│   ├── simulate_crm.py
 │   └── requirements.txt
 ├── frontend_streamlit/
 │   ├── app.py
@@ -35,6 +36,14 @@ projet_whatsapp_automation/
 - Un compte Google Cloud avec l'API Google Sheets activée et un compte de service
 - Un projet WhatsApp Business Platform configuré dans Meta
 - Un Google Sheet auquel le compte de service a accès
+
+## Dataset et envoi
+
+Le Google Sheet doit contenir au minimum les colonnes `Telephone`, `Statut`, `Message` et `Date_Envoi`. La colonne `Type_Message` est facultative ; si elle est absente ou vide, le message est envoyé comme texte. Les types acceptés sont `texte`, `lien`, `pdf`, `image` et `video` (la casse est ignorée). Pour `pdf`, `image` et `video`, `Message` contient une URL HTTP(S) ou un chemin de fichier accessible au backend ; le fichier est transféré à Meta via `/media`, puis envoyé avec son `media_id`.
+
+Le backend traite uniquement les lignes dont `Statut` vaut `À_Envoyer`. Les contenus vides sont ignorés. Après un envoi accepté par Meta, la ligne passe à `Déjà_Envoyé` et reçoit une `Date_Envoi` au format `%d/%m/%Y %H:%M`. Le quota compte ces lignes pour le mois et l'année en cours et limite le traitement à 1 000 messages. Une date invalide sur une ligne déjà envoyée bloque prudemment les nouveaux envois, car le quota ne peut pas être vérifié de façon fiable.
+
+`main.py` traite un lot par appel HTTP ; le déploiement doit donc être déclenché périodiquement (par exemple avec Cloud Scheduler) pour traiter les nouvelles lignes.
 
 ## Configuration des identifiants
 
@@ -85,4 +94,15 @@ Depuis la racine du projet, lancez :
 streamlit run frontend_streamlit/app.py
 ```
 
-Le tableau de bord affiche les indicateurs, les alertes urgentes et la base filtrable. Une campagne promotionnelle n'est envoyée qu'après le clic sur le bouton correspondant et nécessite un modèle Meta validé ainsi qu'une configuration WhatsApp fonctionnelle.
+Le tableau de bord affiche les messages à envoyer et déjà envoyés, les lignes vides ignorées, le quota du mois, ainsi que la base filtrable par statut et type de message.
+
+## Simuler des lignes de test
+
+Depuis la racine du projet, réinitialisez d'abord la feuille de démonstration puis, si souhaité, lancez l'ajout périodique de lignes multimédias :
+
+```powershell
+.\.venv\Scripts\python.exe .\backend_cloud_function\simulate_crm.py --reset
+.\.venv\Scripts\python.exe .\backend_cloud_function\simulate_crm.py --interval 45
+```
+
+`--reset` efface le contenu actuel de la feuille avant d'insérer les six lignes de test. Utilisez uniquement une feuille dédiée à la démonstration.

@@ -1,6 +1,7 @@
 """Accès aux données Google Sheets pour le tableau de bord Streamlit."""
 
 import sys
+from datetime import datetime
 from pathlib import Path
 from typing import Sequence
 
@@ -12,30 +13,22 @@ for _module_path in (_PROJECT_DIR, _BACKEND_DIR):
     if str(_module_path) not in sys.path:
         sys.path.insert(0, str(_module_path))
 
-from backend_cloud_function.rules_engine import send_promo_campaign
+from backend_cloud_function.rules_engine import MAX_MONTHLY_MESSAGES
 from backend_cloud_function.sheets_api import get_all_clients
 
 SHEET_COLUMNS = [
-    "Entreprise",
-    "Telephone",
     "Nom_Client",
+    "Telephone",
+    "Type_Message",
+    "Message",
     "Statut",
-    "Date_Mise_A_Jour",
-    "Niveau_Relance",
+    "Date_Envoi",
 ]
-
-DASHBOARD_STATUSES = [
-    "Devis_À_Valider",
-    "À_Appeler",
-    "Devis_Refusé",
-    "Devis_Accepté",
-    "Devis_Envoyé",
-    "Contact_Initial",
-]
+_DATE_FORMAT = "%d/%m/%Y %H:%M"
 
 
 def load_clients_df() -> pd.DataFrame:
-    """Charge les clients dans un DataFrame avec un schéma stable, même vide."""
+    """Charge les messages avec un schéma stable, même si la feuille est vide."""
     clients = get_all_clients()
     df = pd.DataFrame.from_records(clients)
     if "row_index" not in df.columns:
@@ -49,22 +42,33 @@ def load_clients_df() -> pd.DataFrame:
 
 
 def get_dashboard_metrics(df: pd.DataFrame) -> dict[str, int]:
-    """Calcule les volumes par statut et le nombre de clients éligibles aux offres."""
-    status_counts = {
-        status: int(df["Statut"].eq(status).sum()) if "Statut" in df.columns else 0
-        for status in DASHBOARD_STATUSES
-    }
+    """Calcule l'état de la file et le quota de messages du mois courant."""
+    status = df.get("Statut", pd.Series("", index=df.index)).astype("string")
+    status = status.str.strip().fillna("")
+    message = df.get("Message", pd.Series("", index=df.index)).astype("string")
+    message = message.str.strip().fillna("")
+    date_envoi = df.get("Date_Envoi", pd.Series(index=df.index, dtype="object"))
+    sent_dates = pd.to_datetime(
+        date_envoi,
+        format=_DATE_FORMAT,
+        errors="coerce",
+    )
+    now = datetime.now()
+
+    pending = status.eq("À_Envoyer").fillna(False)
+    sent = status.eq("Déjà_Envoyé").fillna(False)
+    current_month = (
+        sent_dates.dt.month.eq(now.month).fillna(False)
+        & sent_dates.dt.year.eq(now.year).fillna(False)
+    )
+
     return {
-        "total_clients": len(df),
-        "devis_a_valider": status_counts["Devis_À_Valider"],
-        "clients_a_appeler": status_counts["À_Appeler"],
-        "devis_refuses": status_counts["Devis_Refusé"],
-        "devis_acceptes": status_counts["Devis_Accepté"],
-        "devis_envoyes": status_counts["Devis_Envoyé"],
-        "contacts_initiaux": status_counts["Contact_Initial"],
-        "clients_eligibles_promo": (
-            status_counts["Devis_Accepté"] + status_counts["Devis_Refusé"]
-        ),
+        "total_messages": len(df),
+        "messages_a_envoyer": int(pending.sum()),
+        "messages_deja_envoyes": int(sent.sum()),
+        "lignes_vides_ignorees": int((pending & message.eq("")).sum()),
+        "quota_mensuel_utilise": int((sent & current_month).sum()),
+        "quota_mensuel_max": MAX_MONTHLY_MESSAGES,
     }
 
 
@@ -77,8 +81,10 @@ def filter_by_statuses(
     return df.loc[df["Statut"].isin(statuses)].copy()
 
 
-def trigger_promo_campaign(
-    template_name: str, language_code: str = "fr"
-) -> dict[str, int]:
-    """Déclenche la campagne Meta ciblant les clients éligibles."""
-    return send_promo_campaign(template_name, language_code)
+def filter_by_message_types(
+    df: pd.DataFrame, message_types: Sequence[str]
+) -> pd.DataFrame:
+    """Retourne une copie du DataFrame limitée aux types de message sélectionnés."""
+    if "Type_Message" not in df.columns:
+        return df.iloc[0:0].copy()
+    return df.loc[df["Type_Message"].isin(message_types)].copy()
