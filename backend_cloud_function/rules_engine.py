@@ -5,6 +5,7 @@ import time
 from datetime import datetime
 from typing import Any
 
+from message_builder import build_personalized_payload
 from sheets_api import get_all_clients, update_client
 from whatsapp_api import send_media_message, send_template_message
 
@@ -81,11 +82,20 @@ def process_all_clients() -> dict[str, Any]:
             continue
 
         telephone = str(client.get("Telephone") or "")
-        type_message = str(
-            client.get("Type_Message") or client.get("type_message") or "texte"
+        type_message = (
+            str(client.get("Type_Message") or client.get("type_message") or "texte")
+            .strip()
+            .lower()
         )
+        nom_client = str(client.get("Nom_Client") or "").strip()
+
         try:
-            result = send_media_message(telephone, type_message, message)
+            final_content, caption = build_personalized_payload(
+                nom_client, type_message, message
+            )
+            result = send_media_message(
+                telephone, type_message, final_content, caption=caption
+            )
         except Exception as exc:
             _record_error(
                 stats["erreurs"],
