@@ -19,7 +19,7 @@ if str(CURRENT_DIR) not in sys.path:
 from rules_engine import process_all_clients
 from sheets_api import get_all_clients, get_worksheet
 
-DEMO_PHONE = "212707364974"
+DEMO_PHONE = "212709209864"
 HEADERS = ["Nom_Client", "Telephone", "Type_Message", "Message", "Statut", "Date_Envoi"]
 MAX_DEMO_ROWS = 15
 DEMO_MEDIA = [
