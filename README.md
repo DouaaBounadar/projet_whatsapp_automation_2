@@ -16,6 +16,7 @@ projet_whatsapp_automation/
 │   ├── messages_templates.py
 │   ├── rules_engine.py
 │   ├── sheets_api.py
+│   ├── config.py
 │   ├── whatsapp_api.py
 │   ├── simulate_crm.py
 │   └── requirements.txt
@@ -39,7 +40,7 @@ projet_whatsapp_automation/
 
 ## Dataset et envoi
 
-Le Google Sheet doit contenir au minimum les colonnes `Telephone`, `Statut`, `Message` et `Date_Envoi`. La colonne `Type_Message` est facultative ; si elle est absente ou vide, le message est envoyé comme texte. Les types acceptés sont `texte`, `lien`, `pdf`, `image` et `video` (la casse est ignorée). Pour `pdf`, `image` et `video`, `Message` contient une URL HTTP(S) ou un chemin de fichier accessible au backend ; le fichier est transféré à Meta via `/media`, puis envoyé avec son `media_id`.
+Le Google Sheet doit contenir au minimum les colonnes `Telephone`, `Statut`, `Message` et `Date_Envoi`. La colonne `Type_Message` est facultative ; si elle est absente ou vide, le message est envoyé comme texte. Les types acceptés sont `texte`, `link`/`lien`/`url`, `pdf`, `image` et `video` (la casse est ignorée). Les liens web sont envoyés comme messages texte avec aperçu d'URL. Pour `pdf`, `image` et `video`, `Message` contient une URL HTTP(S) ou un chemin de fichier accessible au backend ; le fichier est transféré à Meta via `/media`, puis envoyé avec son `media_id`.
 
 Le backend traite uniquement les lignes dont `Statut` vaut `À_Envoyer`. Les contenus vides sont ignorés. Après un envoi accepté par Meta, la ligne passe à `Déjà_Envoyé` et reçoit une `Date_Envoi` au format `%d/%m/%Y %H:%M`. Le quota compte ces lignes pour le mois et l'année en cours et limite le traitement à 1 000 messages. Une date invalide sur une ligne déjà envoyée bloque prudemment les nouveaux envois, car le quota ne peut pas être vérifié de façon fiable.
 
@@ -94,7 +95,30 @@ Depuis la racine du projet, lancez :
 streamlit run frontend_streamlit/app.py
 ```
 
-Le tableau de bord affiche les messages à envoyer et déjà envoyés, les lignes vides ignorées, le quota du mois, ainsi que la base filtrable par statut et type de message.
+Le tableau de bord propose un espace de démonstration pour envoyer la file, réinitialiser le dataset ou démarrer/arrêter une simulation CRM live (un cycle toutes les 5 secondes, limitée à 30 cycles). Chaque cycle traite immédiatement la ligne simulée. Le formulaire ajoute le média ou lien dans `Message`, le texte personnalisé dans `Contexte`, et permet d'envoyer uniquement cette nouvelle ligne immédiatement. Il affiche également les messages à envoyer et déjà envoyés, les lignes vides ignorées, le quota du mois et la base filtrable.
+
+## Déployer sur Streamlit Community Cloud
+
+1. Publiez le dépôt sur GitHub et créez une application sur [share.streamlit.io](https://share.streamlit.io).
+2. Sélectionnez le dépôt, la branche et le fichier principal `frontend_streamlit/app.py`. Streamlit Cloud installera les dépendances depuis le `requirements.txt` à la racine.
+3. Dans les paramètres **Secrets** de l'application, ajoutez les clés suivantes :
+
+```toml
+GOOGLE_SHEET_ID = "identifiant-du-google-sheet"
+WHATSAPP_API_TOKEN = "jeton-meta"
+WHATSAPP_PHONE_NUMBER_ID = "identifiant-du-numero-meta"
+
+[gcp_service_account]
+type = "service_account"
+project_id = "..."
+private_key_id = "..."
+private_key = "..."
+client_email = "..."
+client_id = "..."
+token_uri = "https://oauth2.googleapis.com/token"
+```
+
+Le compte de service doit avoir accès au Google Sheet. Gardez ces secrets dans les paramètres Streamlit, jamais dans Git. En local, les valeurs de `credentials/.env` et le fichier JSON Google restent utilisables. Les liens de démonstration Drive doivent être accessibles au compte qui télécharge les médias.
 
 ## Simuler des lignes de test
 
@@ -105,4 +129,4 @@ Depuis la racine du projet, réinitialisez d'abord la feuille de démonstration 
 .\.venv\Scripts\python.exe .\backend_cloud_function\simulate_crm.py --interval 45
 ```
 
-`--reset` efface le contenu actuel de la feuille avant d'insérer les six lignes de test. Utilisez uniquement une feuille dédiée à la démonstration.
+`--reset` efface le contenu actuel de la feuille et ajoute une première ligne utilisant le premier média Google Drive. Les cycles tournent sur les sept médias Drive de démonstration (`video`, `image`, `document`) et deux catalogues web (`link`). Utilisez uniquement une feuille dédiée à la démonstration.

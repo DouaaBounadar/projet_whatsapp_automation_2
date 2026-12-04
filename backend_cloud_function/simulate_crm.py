@@ -22,7 +22,38 @@ from sheets_api import get_all_clients, get_worksheet
 DEMO_PHONE = "212707364974"
 HEADERS = ["Nom_Client", "Telephone", "Type_Message", "Message", "Statut", "Date_Envoi"]
 MAX_DEMO_ROWS = 15
-MESSAGE_TYPES = ["lien", "pdf", "image", "video", "texte"]
+DEMO_MEDIA = [
+    (
+        "video",
+        "https://drive.google.com/file/d/10eD5831SBh4_h3taYuRWGSSwhxj-pbTS/view?usp=sharing",
+    ),
+    (
+        "video",
+        "https://drive.google.com/file/d/1iXol3n1hU33elC1wayeH4RBWqO8n0XNz/view?usp=drive_link",
+    ),
+    (
+        "video",
+        "https://drive.google.com/file/d/18Qp0KT8O7G3uM0StqbuHQSmqH8LZbYJi/view?usp=drive_link",
+    ),
+    (
+        "image",
+        "https://drive.google.com/file/d/1BkHpW-GI0rPFrwkMbhG9F1xlfCgU0wpj/view?usp=drive_link",
+    ),
+    (
+        "image",
+        "https://drive.google.com/file/d/19IioYHRpg2z0EgXbqhhZU5bcaE-1RWz6/view?usp=drive_link",
+    ),
+    (
+        "document",
+        "https://drive.google.com/file/d/1GHyNPHoznOsFfHGM5KrnIcHuEiRisT9z/view?usp=drive_link",
+    ),
+    (
+        "document",
+        "https://drive.google.com/file/d/1KUrJpLx7K_gZ-BicW1O7pvqOuQf8N3N0/view?usp=drive_link",
+    ),
+    ("link", "https://issuu.com/categories/business"),
+    ("link", "https://www.hubspot.com/products/crm"),
+]
 
 CLIENT_NAMES = [
     "Ahlem",
@@ -35,61 +66,30 @@ CLIENT_NAMES = [
     "Salma",
 ]
 
-LOCAL_VIDEOS = [
-    r"C:\Users\douaa\Desktop\UurworldmediaProjects\projet_whatsapp_automation 2\projet_whatsapp_automation\test video3.mp4",
-    r"C:\Users\douaa\Desktop\UurworldmediaProjects\projet_whatsapp_automation 2\projet_whatsapp_automation\test video2.mp4",
-    r"C:\Users\douaa\Desktop\UurworldmediaProjects\projet_whatsapp_automation 2\projet_whatsapp_automation\test video.mp4",
-]
-
-SAMPLE_TEXTS = [
-    "Voici notre offre commerciale exclusive de la semaine !",
-    "Merci pour votre intérêt. Souhaitez-vous planifier un appel de 10 minutes ?",
-    "Nouveau tarif disponible sur nos packs entreprises ce mois-ci.",
-]
-
-SAMPLE_LINKS = [
-    "https://www.w3.org/nouveau-catalogue-2026",
-    "https://www.python.org/presentation-offre-entreprise",
-]
-
-SAMPLE_PDFS = [
-    "https://www.w3.org/WAI/ER/tests/xhtml/testfiles/resources/pdf/dummy.pdf",
-]
-
-SAMPLE_IMAGES = [
-    "https://www.w3.org/Icons/w3c_home.png",
-]
-
-_TYPE_CYCLE = itertools.cycle(MESSAGE_TYPES)
-_VIDEO_CYCLE = itertools.cycle(LOCAL_VIDEOS)
+_MEDIA_CYCLE = itertools.cycle(DEMO_MEDIA)
 _NAME_CYCLE = itertools.cycle(CLIENT_NAMES)
 
 
 def _generate_next_payload() -> tuple[str, str]:
-    """Retourne le prochain couple (Type_Message, Message) en alternant les 5 formats."""
-    msg_type = next(_TYPE_CYCLE)
-    if msg_type == "texte":
-        return msg_type, random.choice(SAMPLE_TEXTS)
-    if msg_type == "lien":
-        return msg_type, random.choice(SAMPLE_LINKS)
-    if msg_type == "pdf":
-        return msg_type, random.choice(SAMPLE_PDFS)
-    if msg_type == "image":
-        return msg_type, random.choice(SAMPLE_IMAGES)
-    return "video", next(_VIDEO_CYCLE)
+    """Retourne le prochain média ou lien et son type exact pour Sheets."""
+    return next(_MEDIA_CYCLE)
 
 
 def reset_demo_sheet() -> None:
     """Réinitialise le Google Sheet avec une première ligne prête à envoyer."""
+    global _MEDIA_CYCLE
+
     worksheet = get_worksheet()
     worksheet.clear()
     worksheet.append_row(HEADERS, value_input_option="RAW")
 
+    _MEDIA_CYCLE = itertools.cycle(DEMO_MEDIA)
+    first_type, first_media = _generate_next_payload()
     first_row = [
         "Ahlem",
         DEMO_PHONE,
-        "lien",
-        SAMPLE_LINKS[0],
+        first_type,
+        first_media,
         "À_Envoyer",
         "",
     ]
@@ -111,7 +111,7 @@ def _trim_old_sent_rows(worksheet: Any, clients: list[dict[str, Any]]) -> None:
         print(f"Nettoyage : suppression de l'ancienne ligne {oldest_row}.", flush=True)
 
 
-def _mutate_existing_row(worksheet: Any, sent_rows: list[dict[str, Any]]) -> None:
+def _mutate_existing_row(worksheet: Any, sent_rows: list[dict[str, Any]]) -> int:
     """Repasse une ligne Déjà_Envoyé en À_Envoyer sans modifier son Nom_Client."""
     target = random.choice(sent_rows)
     row_index = int(target["row_index"])
@@ -135,9 +135,10 @@ def _mutate_existing_row(worksheet: Any, sent_rows: list[dict[str, Any]]) -> Non
         f"Statut='À_Envoyer' | Type='{new_type}'",
         flush=True,
     )
+    return row_index
 
 
-def _add_random_message(worksheet: Any, clients: list[dict[str, Any]]) -> None:
+def _add_random_message(worksheet: Any, clients: list[dict[str, Any]]) -> int:
     """Ajoute une nouvelle ligne avec un vrai prénom dans Google Sheets."""
     _trim_old_sent_rows(worksheet, clients)
 
@@ -150,10 +151,44 @@ def _add_random_message(worksheet: Any, clients: list[dict[str, Any]]) -> None:
         f"Nouveau client ajouté : {client_name} | Type='{msg_type}' | Message={content}",
         flush=True,
     )
+    return len(worksheet.get_all_values())
+
+
+def simulate_crm_cycle(
+    send_messages: bool = True,
+) -> dict[str, Any] | int | None:
+    """Effectue un cycle CRM et, au besoin, traite les messages en attente."""
+    worksheet = get_worksheet()
+    clients = get_all_clients()
+
+    pending_rows = [
+        client
+        for client in clients
+        if str(client.get("Statut") or "").strip() == "À_Envoyer"
+    ]
+    row_index = None
+    if not pending_rows or not send_messages:
+        sent_rows = [
+            client
+            for client in clients
+            if str(client.get("Statut") or "").strip() == "Déjà_Envoyé"
+        ]
+        if sent_rows and random.choice(["update", "add"]) == "update":
+            row_index = _mutate_existing_row(worksheet, sent_rows)
+        else:
+            row_index = _add_random_message(worksheet, clients)
+
+    if not send_messages:
+        return row_index
+
+    stats = process_all_clients()
+    print("Résultat envoi WhatsApp :", flush=True)
+    print(json.dumps(stats, ensure_ascii=False, indent=2), flush=True)
+    return stats
 
 
 def run_continuous_simulation(interval: int) -> None:
-    """Modifie ou ajoute 1 ligne toutes les `interval` secondes et déclenche l'envoi."""
+    """Fait tourner le CRM et traite les envois toutes les `interval` secondes."""
     print(
         f"Démarrage de la simulation continue (intervalle : {interval}s). "
         "Appuyez sur Ctrl+C pour arrêter.",
@@ -167,25 +202,7 @@ def run_continuous_simulation(interval: int) -> None:
                 f"\n--- Cycle de simulation #{cycle} ({datetime.now().strftime('%H:%M:%S')}) ---",
                 flush=True,
             )
-            worksheet = get_worksheet()
-            clients = get_all_clients()
-
-            pending_rows = [
-                c for c in clients if str(c.get("Statut") or "").strip() == "À_Envoyer"
-            ]
-            if not pending_rows:
-                sent_rows = [
-                    c for c in clients if str(c.get("Statut") or "").strip() == "Déjà_Envoyé"
-                ]
-                if sent_rows and random.choice(["update", "add"]) == "update":
-                    _mutate_existing_row(worksheet, sent_rows)
-                else:
-                    _add_random_message(worksheet, clients)
-
-            stats = process_all_clients()
-            print("Résultat envoi WhatsApp :", flush=True)
-            print(json.dumps(stats, ensure_ascii=False, indent=2), flush=True)
-
+            simulate_crm_cycle()
             time.sleep(interval)
     except KeyboardInterrupt:
         print("\nSimulation arrêtée proprement par l'utilisateur (Ctrl+C).", flush=True)

@@ -7,7 +7,7 @@ from typing import Any
 
 from message_builder import build_personalized_payload
 from sheets_api import get_all_clients, update_client
-from whatsapp_api import send_media_message, send_template_message
+from whatsapp_api import send_link_message, send_media_message, send_template_message
 
 logger = logging.getLogger(__name__)
 MAX_MONTHLY_MESSAGES = 1000
@@ -20,7 +20,7 @@ def _record_error(errors: list[str], row_index: Any, message: str) -> None:
     logger.error("%s", detail)
 
 
-def process_all_clients() -> dict[str, Any]:
+def process_all_clients(only_row_index: int | None = None) -> dict[str, Any]:
     """Envoie les messages à envoyer sans dépasser le quota mensuel."""
     stats: dict[str, Any] = {
         "analyses": 0,
@@ -62,6 +62,8 @@ def process_all_clients() -> dict[str, Any]:
     for client in clients:
         stats["analyses"] += 1
         row_index = client.get("row_index", "?")
+        if only_row_index is not None and row_index != only_row_index:
+            continue
         if str(client.get("Statut") or "").strip() != "À_Envoyer":
             continue
 
@@ -88,14 +90,29 @@ def process_all_clients() -> dict[str, Any]:
             .lower()
         )
         nom_client = str(client.get("Nom_Client") or "").strip()
+        payload_type = "pdf" if type_message == "document" else type_message
 
         try:
-            final_content, caption = build_personalized_payload(
-                nom_client, type_message, message
-            )
-            result = send_media_message(
-                telephone, type_message, final_content, caption=caption
-            )
+            contexte = str(client.get("Contexte") or "").strip()
+            if type_message in {"link", "lien", "url"}:
+                link_context = contexte or "Découvrez notre catalogue."
+                personalized_text, _ = build_personalized_payload(
+                    nom_client, "texte", link_context
+                )
+                result = send_link_message(
+                    telephone,
+                    personalized_text,
+                    message.strip(),
+                )
+            else:
+                final_content, caption = build_personalized_payload(
+                    nom_client, payload_type, message
+                )
+                if contexte and payload_type in {"pdf", "image", "video"}:
+                    caption = f"{caption}\n{contexte}".strip()
+                result = send_media_message(
+                    telephone, type_message, final_content, caption=caption
+                )
         except Exception as exc:
             _record_error(
                 stats["erreurs"],

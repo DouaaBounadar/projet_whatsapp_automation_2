@@ -1,42 +1,40 @@
 """Connexion et opérations de base sur Google Sheets."""
 
-import os
 from pathlib import Path
 from typing import Any
 
 import gspread
-from dotenv import load_dotenv
 from google.auth.exceptions import GoogleAuthError
 from google.oauth2.service_account import Credentials
 from gspread.exceptions import APIError, SpreadsheetNotFound, WorksheetNotFound
 from gspread.worksheet import Worksheet
 
+from config import get_secret
+
 _BACKEND_DIR = Path(__file__).resolve().parent
 _PROJECT_DIR = _BACKEND_DIR.parent
-_ENV_PATH = _PROJECT_DIR / "credentials" / ".env"
 _SCOPES = [
     "https://www.googleapis.com/auth/spreadsheets",
     "https://www.googleapis.com/auth/drive",
 ]
 
-load_dotenv(_ENV_PATH)
-
 
 def _get_configuration() -> tuple[str, Path]:
-    """Retourne l'identifiant du document et le chemin des identifiants Google."""
-    sheet_id = os.getenv("GOOGLE_SHEET_ID")
-    credentials_path = os.getenv("GOOGLE_CREDENTIALS_PATH")
+    """Retourne l'identifiant du document et le chemin local des identifiants."""
+    sheet_id = get_secret("GOOGLE_SHEET_ID")
+    credentials_path = get_secret("GOOGLE_CREDENTIALS_PATH")
 
     if not sheet_id or sheet_id.startswith("A_REMPLIR"):
         raise RuntimeError(
-            f"GOOGLE_SHEET_ID est absent ou non configuré dans {_ENV_PATH}."
-        )
-    if not credentials_path:
-        raise RuntimeError(
-            f"GOOGLE_CREDENTIALS_PATH est absent de {_ENV_PATH}."
+            "GOOGLE_SHEET_ID est absent ou non configuré dans credentials/.env "
+            "ou dans les secrets Streamlit."
         )
 
-    path = Path(credentials_path).expanduser()
+    path = (
+        Path(credentials_path).expanduser()
+        if credentials_path
+        else _PROJECT_DIR / "credentials" / "google_service_account.json"
+    )
     if not path.is_absolute():
         # Le chemin fourni est relatif au dossier du backend, pas au terminal.
         path = _BACKEND_DIR / path
@@ -48,17 +46,26 @@ def get_worksheet(sheet_name: str | None = None) -> Worksheet:
     sheet_id, credentials_path = _get_configuration()
 
     try:
-        credentials = Credentials.from_service_account_file(
-            str(credentials_path), scopes=_SCOPES
-        )
-    except FileNotFoundError as exc:
-        raise FileNotFoundError(
-            f"Fichier d'identifiants Google introuvable : {credentials_path}. "
-            "Vérifiez GOOGLE_CREDENTIALS_PATH."
+        if credentials_path.is_file():
+            credentials = Credentials.from_service_account_file(
+                str(credentials_path), scopes=_SCOPES
+            )
+        else:
+            import streamlit as st
+
+            service_account_info = dict(st.secrets["gcp_service_account"])
+            credentials = Credentials.from_service_account_info(
+                service_account_info, scopes=_SCOPES
+            )
+    except (FileNotFoundError, ImportError, KeyError) as exc:
+        raise RuntimeError(
+            "Identifiants Google introuvables : configurez GOOGLE_CREDENTIALS_PATH "
+            f"({credentials_path}) ou le secret [gcp_service_account] dans Streamlit."
         ) from exc
     except (GoogleAuthError, ValueError) as exc:
         raise RuntimeError(
-            f"Fichier d'identifiants Google invalide : {credentials_path}."
+            "Identifiants Google invalides. Vérifiez le fichier local ou le secret "
+            "[gcp_service_account] dans Streamlit."
         ) from exc
 
     client = gspread.authorize(credentials)
@@ -127,6 +134,51 @@ def update_client(
 
     for column_name, value in updates.items():
         worksheet.update_cell(row_index, column_by_name[column_name], value)
+
+
+def add_client(
+    nom_client: str,
+    telephone: str,
+    type_message: str,
+    message: str,
+    contexte: str = "",
+) -> int:
+    """Ajoute un client à la file et retourne le numéro de ligne créé."""
+    required_columns = [
+        "Nom_Client",
+        "Telephone",
+        "Type_Message",
+        "Message",
+        "Statut",
+        "Date_Envoi",
+        "Contexte",
+    ]
+    worksheet = get_worksheet()
+    headers = worksheet.row_values(1)
+    missing_columns = [column for column in required_columns if column not in headers]
+
+    required_column_count = len(headers) + len(missing_columns)
+    if required_column_count > worksheet.col_count:
+        worksheet.add_cols(required_column_count - worksheet.col_count)
+    for column_name in missing_columns:
+        column_index = len(headers) + 1
+        worksheet.update_cell(1, column_index, column_name)
+        headers.append(column_name)
+
+    values_by_column = {
+        "Nom_Client": nom_client.strip(),
+        "Telephone": telephone.strip(),
+        "Type_Message": type_message,
+        "Message": message,
+        "Statut": "À_Envoyer",
+        "Date_Envoi": "",
+        "Contexte": contexte.strip(),
+    }
+    worksheet.append_row(
+        [values_by_column.get(column, "") for column in headers],
+        value_input_option="RAW",
+    )
+    return len(worksheet.get_all_values())
 
 
 if __name__ == "__main__":

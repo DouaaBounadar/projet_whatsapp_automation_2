@@ -6,6 +6,7 @@ from pathlib import Path
 from typing import Sequence
 
 import pandas as pd
+from dotenv import load_dotenv
 
 _PROJECT_DIR = Path(__file__).resolve().parents[1]
 _BACKEND_DIR = _PROJECT_DIR / "backend_cloud_function"
@@ -13,6 +14,7 @@ for _module_path in (_PROJECT_DIR, _BACKEND_DIR):
     if str(_module_path) not in sys.path:
         sys.path.insert(0, str(_module_path))
 
+from backend_cloud_function.config import get_secret as _get_secret
 from backend_cloud_function.rules_engine import MAX_MONTHLY_MESSAGES
 from backend_cloud_function.sheets_api import get_all_clients
 
@@ -23,8 +25,19 @@ SHEET_COLUMNS = [
     "Message",
     "Statut",
     "Date_Envoi",
+    "Contexte",
 ]
 _DATE_FORMAT = "%d/%m/%Y %H:%M"
+_ENV_PATH = _PROJECT_DIR / "credentials" / ".env"
+
+
+if _ENV_PATH.is_file():
+    load_dotenv(_ENV_PATH, override=False)
+
+
+def get_secret(key: str) -> str | None:
+    """Expose la lecture commune des secrets au composant Streamlit."""
+    return _get_secret(key)
 
 
 def load_clients_df() -> pd.DataFrame:
