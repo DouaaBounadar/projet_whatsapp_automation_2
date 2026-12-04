@@ -120,6 +120,8 @@ token_uri = "https://oauth2.googleapis.com/token"
 
 Le compte de service doit avoir accès au Google Sheet. Gardez ces secrets dans les paramètres Streamlit, jamais dans Git. En local, les valeurs de `credentials/.env` et le fichier JSON Google restent utilisables. Les liens de démonstration Drive doivent être accessibles au compte qui télécharge les médias.
 
+Pour la simulation CRM, configurez éventuellement `DEMO_PHONE_1` et `DEMO_PHONE_2` dans les secrets Streamlit ou dans `credentials/.env`. Si ces valeurs sont absentes, la simulation réutilise les premiers numéros distincts et valides déjà présents dans la feuille.
+
 ## Simuler des lignes de test
 
 Depuis la racine du projet, réinitialisez d'abord la feuille de démonstration puis, si souhaité, lancez l'ajout périodique de lignes multimédias :

@@ -16,10 +16,10 @@ CURRENT_DIR = Path(__file__).resolve().parent
 if str(CURRENT_DIR) not in sys.path:
     sys.path.insert(0, str(CURRENT_DIR))
 
+from config import get_secret
 from rules_engine import process_all_clients
 from sheets_api import get_all_clients, get_worksheet
 
-DEMO_PHONE = "212707364974"
 HEADERS = ["Nom_Client", "Telephone", "Type_Message", "Message", "Statut", "Date_Envoi"]
 MAX_DEMO_ROWS = 15
 DEMO_MEDIA = [
@@ -68,6 +68,76 @@ CLIENT_NAMES = [
 
 _MEDIA_CYCLE = itertools.cycle(DEMO_MEDIA)
 _NAME_CYCLE = itertools.cycle(CLIENT_NAMES)
+_DEMO_PHONE_SEQUENCE: tuple[str, ...] = ()
+_NEXT_DEMO_PHONE_INDEX = 0
+
+
+def normalize_phone(phone: str) -> str:
+    """Retire les espaces et un éventuel signe + placé au début du numéro."""
+    normalized = "".join(phone.split())
+    return normalized[1:] if normalized.startswith("+") else normalized
+
+
+def _validated_demo_phones(phones: list[str], strict: bool = False) -> list[str]:
+    normalized_phones: list[str] = []
+    for phone in phones:
+        normalized = normalize_phone(phone)
+        if not normalized:
+            continue
+        if not normalized.isdigit() or not 8 <= len(normalized) <= 15:
+            if strict:
+                raise ValueError(
+                    "Les numéros de démonstration doivent contenir entre 8 et 15 chiffres."
+                )
+            continue
+        if normalized not in normalized_phones:
+            normalized_phones.append(normalized)
+    return normalized_phones
+
+
+def _resolve_demo_phones(
+    demo_phones: list[str] | None,
+    clients: list[dict[str, Any]],
+) -> list[str]:
+    if demo_phones is not None:
+        resolved = _validated_demo_phones(demo_phones, strict=True)
+        if resolved:
+            return resolved
+
+    secret_phones = _validated_demo_phones(
+        [
+            get_secret("DEMO_PHONE_1") or "",
+            get_secret("DEMO_PHONE_2") or "",
+        ]
+    )
+    if secret_phones:
+        return secret_phones
+
+    sheet_phones = _validated_demo_phones(
+        [str(client.get("Telephone") or "") for client in clients]
+    )
+    if sheet_phones:
+        return sheet_phones
+
+    raise ValueError(
+        "Aucun numéro de démonstration valide. Fournissez demo_phones, configurez "
+        "DEMO_PHONE_1 et DEMO_PHONE_2, ou ajoutez un numéro valide dans Google Sheets."
+    )
+
+
+def _next_demo_phone(demo_phones: list[str]) -> str:
+    global _DEMO_PHONE_SEQUENCE, _NEXT_DEMO_PHONE_INDEX
+
+    phone_sequence = tuple(demo_phones)
+    if phone_sequence != _DEMO_PHONE_SEQUENCE:
+        _DEMO_PHONE_SEQUENCE = phone_sequence
+        _NEXT_DEMO_PHONE_INDEX = 0
+
+    phone = _DEMO_PHONE_SEQUENCE[
+        _NEXT_DEMO_PHONE_INDEX % len(_DEMO_PHONE_SEQUENCE)
+    ]
+    _NEXT_DEMO_PHONE_INDEX += 1
+    return phone
 
 
 def _generate_next_payload() -> tuple[str, str]:
@@ -75,11 +145,17 @@ def _generate_next_payload() -> tuple[str, str]:
     return next(_MEDIA_CYCLE)
 
 
-def reset_demo_sheet() -> None:
+def reset_demo_sheet(demo_phones: list[str] | None = None) -> None:
     """Réinitialise le Google Sheet avec une première ligne prête à envoyer."""
-    global _MEDIA_CYCLE
+    global _DEMO_PHONE_SEQUENCE, _MEDIA_CYCLE, _NEXT_DEMO_PHONE_INDEX
 
     worksheet = get_worksheet()
+    existing_clients = worksheet.get_all_records()
+    resolved_phones = _resolve_demo_phones(demo_phones, existing_clients)
+    _DEMO_PHONE_SEQUENCE = tuple(resolved_phones)
+    _NEXT_DEMO_PHONE_INDEX = 0
+    demo_phone = _next_demo_phone(resolved_phones)
+
     worksheet.clear()
     worksheet.append_row(HEADERS, value_input_option="RAW")
 
@@ -87,7 +163,7 @@ def reset_demo_sheet() -> None:
     first_type, first_media = _generate_next_payload()
     first_row = [
         "Ahlem",
-        DEMO_PHONE,
+        demo_phone,
         first_type,
         first_media,
         "À_Envoyer",
@@ -111,7 +187,11 @@ def _trim_old_sent_rows(worksheet: Any, clients: list[dict[str, Any]]) -> None:
         print(f"Nettoyage : suppression de l'ancienne ligne {oldest_row}.", flush=True)
 
 
-def _mutate_existing_row(worksheet: Any, sent_rows: list[dict[str, Any]]) -> int:
+def _mutate_existing_row(
+    worksheet: Any,
+    sent_rows: list[dict[str, Any]],
+    demo_phone: str,
+) -> int:
     """Repasse une ligne Déjà_Envoyé en À_Envoyer sans modifier son Nom_Client."""
     target = random.choice(sent_rows)
     row_index = int(target["row_index"])
@@ -121,6 +201,7 @@ def _mutate_existing_row(worksheet: Any, sent_rows: list[dict[str, Any]]) -> int
     col_map = {name.strip(): idx + 1 for idx, name in enumerate(headers)}
 
     updates = {
+        "Telephone": demo_phone,
         "Type_Message": new_type,
         "Message": new_message,
         "Statut": "À_Envoyer",
@@ -138,13 +219,17 @@ def _mutate_existing_row(worksheet: Any, sent_rows: list[dict[str, Any]]) -> int
     return row_index
 
 
-def _add_random_message(worksheet: Any, clients: list[dict[str, Any]]) -> int:
+def _add_random_message(
+    worksheet: Any,
+    clients: list[dict[str, Any]],
+    demo_phone: str,
+) -> int:
     """Ajoute une nouvelle ligne avec un vrai prénom dans Google Sheets."""
     _trim_old_sent_rows(worksheet, clients)
 
     msg_type, content = _generate_next_payload()
     client_name = next(_NAME_CYCLE)
-    new_row = [client_name, DEMO_PHONE, msg_type, content, "À_Envoyer", ""]
+    new_row = [client_name, demo_phone, msg_type, content, "À_Envoyer", ""]
     worksheet.append_row(new_row, value_input_option="RAW")
 
     print(
@@ -156,6 +241,7 @@ def _add_random_message(worksheet: Any, clients: list[dict[str, Any]]) -> int:
 
 def simulate_crm_cycle(
     send_messages: bool = True,
+    demo_phones: list[str] | None = None,
 ) -> dict[str, Any] | int | None:
     """Effectue un cycle CRM et, au besoin, traite les messages en attente."""
     worksheet = get_worksheet()
@@ -168,15 +254,17 @@ def simulate_crm_cycle(
     ]
     row_index = None
     if not pending_rows or not send_messages:
+        resolved_phones = _resolve_demo_phones(demo_phones, clients)
+        demo_phone = _next_demo_phone(resolved_phones)
         sent_rows = [
             client
             for client in clients
             if str(client.get("Statut") or "").strip() == "Déjà_Envoyé"
         ]
         if sent_rows and random.choice(["update", "add"]) == "update":
-            row_index = _mutate_existing_row(worksheet, sent_rows)
+            row_index = _mutate_existing_row(worksheet, sent_rows, demo_phone)
         else:
-            row_index = _add_random_message(worksheet, clients)
+            row_index = _add_random_message(worksheet, clients, demo_phone)
 
     if not send_messages:
         return row_index

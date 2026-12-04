@@ -13,6 +13,7 @@ _BACKEND_DIR = _PROJECT_DIR / "backend_cloud_function"
 if str(_BACKEND_DIR) not in sys.path:
     sys.path.insert(0, str(_BACKEND_DIR))
 
+from config import get_secret
 from data_manager import (
     filter_by_message_types,
     filter_by_statuses,
@@ -21,7 +22,7 @@ from data_manager import (
 )
 from rules_engine import process_all_clients
 from sheets_api import add_client
-from simulate_crm import reset_demo_sheet, simulate_crm_cycle
+from simulate_crm import normalize_phone, reset_demo_sheet, simulate_crm_cycle
 
 LIVE_SIMULATION_INTERVAL_SECONDS = 5
 MAX_LIVE_SIMULATION_CYCLES = 30
@@ -76,6 +77,54 @@ def _load_clients_df_cached() -> pd.DataFrame:
     return load_clients_df()
 
 
+def _is_valid_demo_phone(phone: str) -> bool:
+    return phone.isdigit() and 8 <= len(phone) <= 15
+
+
+def _get_demo_phone_defaults() -> tuple[str, str]:
+    secret_phones = [
+        normalize_phone(get_secret("DEMO_PHONE_1") or ""),
+        normalize_phone(get_secret("DEMO_PHONE_2") or ""),
+    ]
+    defaults = [
+        phone if _is_valid_demo_phone(phone) else ""
+        for phone in secret_phones
+    ]
+    if all(defaults):
+        return defaults[0], defaults[1]
+
+    try:
+        clients_df = _load_clients_df_cached()
+    except Exception as exc:
+        st.warning(
+            "Impossible de récupérer les numéros de Google Sheets pour préremplir "
+            f"les champs de démonstration : {exc}"
+        )
+        return defaults[0], defaults[1]
+
+    if "Telephone" not in clients_df.columns:
+        return defaults[0], defaults[1]
+
+    sheet_phones = []
+    for phone in clients_df["Telephone"].dropna().astype(str):
+        normalized = normalize_phone(phone)
+        if (
+            _is_valid_demo_phone(normalized)
+            and normalized not in sheet_phones
+        ):
+            sheet_phones.append(normalized)
+
+    for index in range(2):
+        if defaults[index]:
+            continue
+        candidate = next(
+            (phone for phone in sheet_phones if phone not in defaults),
+            "",
+        )
+        defaults[index] = candidate
+    return defaults[0], defaults[1]
+
+
 def _show_demo_result() -> None:
     result = st.session_state.pop("demo_result", None)
     if not result:
@@ -95,6 +144,22 @@ def _show_demo_result() -> None:
 
 
 st.header("Espace Démonstration (1 Clic)")
+default_demo_phone_1, default_demo_phone_2 = _get_demo_phone_defaults()
+phone_1_column, phone_2_column = st.columns(2)
+with phone_1_column:
+    demo_phone_1 = st.text_input(
+        "Numéro Démo 1 (principal)",
+        value=default_demo_phone_1,
+        key="demo_phone_1",
+    )
+with phone_2_column:
+    demo_phone_2 = st.text_input(
+        "Numéro Démo 2 (secondaire)",
+        value=default_demo_phone_2,
+        key="demo_phone_2",
+    )
+demo_phones = [demo_phone_1, demo_phone_2]
+
 if st.button(
     "Envoyer maintenant les messages 'À_Envoyer'",
     type="primary",
@@ -116,7 +181,7 @@ st.caption("La réinitialisation efface le contenu actuel de la feuille.")
 if st.button("Réinitialiser le dataset (--reset)", width="stretch"):
     try:
         with st.spinner("Réinitialisation du dataset..."):
-            reset_demo_sheet()
+            reset_demo_sheet(demo_phones=demo_phones)
         st.session_state["demo_result"] = {
             "message": "Dataset réinitialisé avec le premier média Google Drive."
         }
@@ -360,7 +425,10 @@ if st.session_state.get("sim_running", False):
         time.sleep(wait_seconds)
 
     try:
-        row_index = simulate_crm_cycle(send_messages=False)
+        row_index = simulate_crm_cycle(
+            send_messages=False,
+            demo_phones=demo_phones,
+        )
         if not isinstance(row_index, int):
             raise RuntimeError("La simulation CRM n'a pas retourné de ligne à envoyer.")
         send_stats = process_all_clients(only_row_index=row_index)

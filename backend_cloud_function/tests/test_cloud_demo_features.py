@@ -51,6 +51,15 @@ class FakeWorksheet:
     def get_all_values(self) -> list[list[str]]:
         return self.rows
 
+    def get_all_records(self) -> list[dict[str, str]]:
+        if not self.rows:
+            return []
+        headers = self.rows[0]
+        return [
+            dict(zip(headers, row))
+            for row in self.rows[1:]
+        ]
+
     def clear(self) -> None:
         self.rows.clear()
 
@@ -332,11 +341,77 @@ class TargetedSendTests(unittest.TestCase):
 class CrmSimulationTests(unittest.TestCase):
     def test_reset_starts_with_first_drive_media_and_correct_type(self) -> None:
         worksheet = FakeWorksheet()
-        with patch.object(simulate_crm, "get_worksheet", return_value=worksheet):
+        with (
+            patch.object(simulate_crm, "get_worksheet", return_value=worksheet),
+            patch.object(
+                simulate_crm,
+                "get_secret",
+                side_effect=lambda key: {
+                    "DEMO_PHONE_1": "212600000001",
+                    "DEMO_PHONE_2": "212600000002",
+                }.get(key),
+            ),
+        ):
             simulate_crm.reset_demo_sheet()
 
         self.assertEqual(worksheet.rows[1][2:4], list(simulate_crm.DEMO_MEDIA[0]))
         self.assertEqual(worksheet.rows[1][4], "À_Envoyer")
+        self.assertEqual(worksheet.rows[1][1], "212600000001")
+
+    def test_phone_normalization_and_reset_cycle_alternate_demo_numbers(self) -> None:
+        worksheet = FakeWorksheet()
+        demo_phones = ["+212 600 000 001", "212 600 000 002"]
+        with (
+            patch.object(simulate_crm, "get_worksheet", return_value=worksheet),
+            patch.object(simulate_crm, "get_all_clients", return_value=[]),
+            patch.object(simulate_crm, "process_all_clients"),
+        ):
+            simulate_crm.reset_demo_sheet(demo_phones=demo_phones)
+            simulate_crm.simulate_crm_cycle(
+                send_messages=False,
+                demo_phones=demo_phones,
+            )
+            simulate_crm.simulate_crm_cycle(
+                send_messages=False,
+                demo_phones=demo_phones,
+            )
+
+        self.assertEqual(simulate_crm.normalize_phone(" +212 600 000 001 "), "212600000001")
+        self.assertEqual(
+            [row[1] for row in worksheet.rows[1:]],
+            ["212600000001", "212600000002", "212600000001"],
+        )
+
+    def test_reset_restarts_phone_rotation_at_primary_number(self) -> None:
+        worksheet = FakeWorksheet()
+        demo_phones = ["212600000001", "212600000002"]
+        with (
+            patch.object(simulate_crm, "get_worksheet", return_value=worksheet),
+            patch.object(simulate_crm, "get_all_clients", return_value=[]),
+            patch.object(simulate_crm, "process_all_clients"),
+        ):
+            simulate_crm.reset_demo_sheet(demo_phones=demo_phones)
+            simulate_crm.simulate_crm_cycle(
+                send_messages=False,
+                demo_phones=demo_phones,
+            )
+            simulate_crm.reset_demo_sheet(demo_phones=demo_phones)
+
+        self.assertEqual(worksheet.rows[1][1], "212600000001")
+
+    def test_reset_falls_back_to_first_phone_in_existing_sheet(self) -> None:
+        worksheet = FakeWorksheet()
+        worksheet.append_row(
+            ["Sara", "+212 600 000 003", "link", "https://example.com", "Déjà_Envoyé", ""],
+            value_input_option="RAW",
+        )
+        with (
+            patch.object(simulate_crm, "get_worksheet", return_value=worksheet),
+            patch.object(simulate_crm, "get_secret", return_value=None),
+        ):
+            simulate_crm.reset_demo_sheet()
+
+        self.assertEqual(worksheet.rows[1][1], "212600000003")
 
     def test_simulation_cycles_through_all_demo_media(self) -> None:
         worksheet = FakeWorksheet()
@@ -352,7 +427,10 @@ class CrmSimulationTests(unittest.TestCase):
             ),
         ):
             for _ in range(len(simulate_crm.DEMO_MEDIA)):
-                row_index = simulate_crm.simulate_crm_cycle(send_messages=False)
+                row_index = simulate_crm.simulate_crm_cycle(
+                    send_messages=False,
+                    demo_phones=["212600000001", "212600000002"],
+                )
                 self.assertIsInstance(row_index, int)
                 appended_row_indices.append(row_index)
 
