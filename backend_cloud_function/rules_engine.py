@@ -68,7 +68,17 @@ def process_all_clients(only_row_index: int | None = None) -> dict[str, Any]:
             continue
 
         message = str(client.get("Message") or "")
-        if not message.strip():
+        type_message = (
+            str(client.get("Type_Message") or client.get("type_message") or "texte")
+            .strip()
+            .lower()
+        )
+        contexte = str(client.get("Contexte") or "").strip()
+        if type_message in {"text", "texte"}:
+            if not message.strip() and not contexte:
+                stats["ignores_vides"] += 1
+                continue
+        elif not message.strip():
             stats["ignores_vides"] += 1
             continue
 
@@ -84,32 +94,43 @@ def process_all_clients(only_row_index: int | None = None) -> dict[str, Any]:
             continue
 
         telephone = str(client.get("Telephone") or "")
-        type_message = (
-            str(client.get("Type_Message") or client.get("type_message") or "texte")
-            .strip()
-            .lower()
-        )
         nom_client = str(client.get("Nom_Client") or "").strip()
-        payload_type = "pdf" if type_message == "document" else type_message
+        payload_type = (
+            "texte"
+            if type_message == "text"
+            else "pdf" if type_message == "document" else type_message
+        )
 
         try:
-            contexte = str(client.get("Contexte") or "").strip()
             if type_message in {"link", "lien", "url"}:
-                link_context = contexte or "Découvrez notre catalogue."
-                personalized_text, _ = build_personalized_payload(
-                    nom_client, "texte", link_context
-                )
+                if contexte:
+                    personalized_text = contexte
+                else:
+                    personalized_text, _ = build_personalized_payload(
+                        nom_client, "texte", "Découvrez notre catalogue."
+                    )
                 result = send_link_message(
                     telephone,
                     personalized_text,
                     message.strip(),
                 )
+            elif type_message in {"text", "texte"}:
+                if contexte:
+                    text_content = contexte
+                else:
+                    text_content, _ = build_personalized_payload(
+                        nom_client, "texte", message
+                    )
+                result = send_media_message(
+                    telephone,
+                    "texte",
+                    text_content,
+                )
             else:
-                final_content, caption = build_personalized_payload(
+                final_content, default_caption = build_personalized_payload(
                     nom_client, payload_type, message
                 )
-                if contexte and payload_type in {"pdf", "image", "video"}:
-                    caption = f"{caption}\n{contexte}".strip()
+                caption = contexte or default_caption
                 result = send_media_message(
                     telephone, type_message, final_content, caption=caption
                 )

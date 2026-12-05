@@ -95,7 +95,7 @@ Depuis la racine du projet, lancez :
 streamlit run frontend_streamlit/app.py
 ```
 
-Le tableau de bord propose un espace de démonstration pour envoyer la file, réinitialiser le dataset ou démarrer/arrêter une simulation CRM live (un cycle toutes les 5 secondes, limitée à 30 cycles). Chaque cycle traite immédiatement la ligne simulée. Le formulaire ajoute le média ou lien dans `Message`, le texte personnalisé dans `Contexte`, et permet d'envoyer uniquement cette nouvelle ligne immédiatement. Il affiche également les messages à envoyer et déjà envoyés, les lignes vides ignorées, le quota du mois et la base filtrable.
+Le tableau de bord affiche les messages à envoyer et déjà envoyés, le nombre total de clients et le quota du mois. La section « Pilotage & Simulation des Campagnes » permet de réinitialiser la feuille avec cinq lignes de démonstration ou de démarrer/arrêter une simulation live (un cycle toutes les 5 secondes, limitée à 30 cycles). Le formulaire ajoute un média ou un lien à la file et peut envoyer immédiatement la nouvelle ligne. Les lignes entièrement vides sont masquées.
 
 ## Déployer sur Streamlit Community Cloud
 
@@ -129,4 +129,4 @@ Depuis la racine du projet, réinitialisez d'abord la feuille de démonstration 
 .\.venv\Scripts\python.exe .\backend_cloud_function\simulate_crm.py --interval 45
 ```
 
-`--reset` efface le contenu actuel de la feuille et ajoute une première ligne utilisant le premier média Google Drive. Les cycles tournent sur les sept médias Drive de démonstration (`video`, `image`, `document`) et deux catalogues web (`link`). Utilisez uniquement une feuille dédiée à la démonstration.
+`--reset` efface le contenu actuel de la feuille et ajoute cinq lignes clients de démonstration : deux déjà envoyées et trois à envoyer, avec des contenus texte, image, vidéo, document et lien. La simulation utilise le numéro configuré dans `DEMO_PHONE_1`; définissez ce secret dans `credentials/.env` ou les secrets Streamlit. Les cycles suivants tournent sur les neuf médias et liens de démonstration. Utilisez uniquement une feuille dédiée à la démonstration.

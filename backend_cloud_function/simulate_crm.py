@@ -6,9 +6,10 @@ import argparse
 import itertools
 import json
 import random
+import re
 import sys
 import time
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -16,10 +17,10 @@ CURRENT_DIR = Path(__file__).resolve().parent
 if str(CURRENT_DIR) not in sys.path:
     sys.path.insert(0, str(CURRENT_DIR))
 
+from config import get_secret
 from rules_engine import process_all_clients
 from sheets_api import get_all_clients, get_worksheet
 
-DEMO_PHONE = "212709209864"
 HEADERS = ["Nom_Client", "Telephone", "Type_Message", "Message", "Statut", "Date_Envoi"]
 MAX_DEMO_ROWS = 15
 DEMO_MEDIA = [
@@ -75,26 +76,87 @@ def _generate_next_payload() -> tuple[str, str]:
     return next(_MEDIA_CYCLE)
 
 
+def normalize_phone(phone: str) -> str:
+    """Normalise un numéro WhatsApp en retirant espaces et ponctuation."""
+    return re.sub(r"\D", "", phone)
+
+
+def _get_demo_phone() -> str:
+    phone = normalize_phone(get_secret("DEMO_PHONE_1") or "")
+    if not 8 <= len(phone) <= 15:
+        raise RuntimeError(
+            "Configurez un numéro de test valide dans le secret DEMO_PHONE_1."
+        )
+    return phone
+
+
 def reset_demo_sheet() -> None:
-    """Réinitialise le Google Sheet avec une première ligne prête à envoyer."""
+    """Réinitialise le Google Sheet avec cinq lignes clients de démonstration."""
     global _MEDIA_CYCLE
+
+    demo_phone = _get_demo_phone()
+    sent_at = (datetime.now().replace(day=1) - timedelta(days=1)).strftime(
+        "%d/%m/%Y %H:%M"
+    )
+    rows = [
+        [
+            "Ahlem",
+            demo_phone,
+            "texte",
+            "Bonjour Ahlem, merci pour votre intérêt. Notre équipe reste à votre disposition.",
+            "Déjà_Envoyé",
+            sent_at,
+        ],
+        [
+            "Nissrine",
+            demo_phone,
+            "image",
+            DEMO_MEDIA[3][1],
+            "Déjà_Envoyé",
+            sent_at,
+        ],
+        [
+            "Mohammed",
+            demo_phone,
+            "video",
+            DEMO_MEDIA[0][1],
+            "À_Envoyer",
+            "",
+        ],
+        [
+            "Sara",
+            demo_phone,
+            "document",
+            DEMO_MEDIA[5][1],
+            "À_Envoyer",
+            "",
+        ],
+        [
+            "Youssef",
+            demo_phone,
+            "link",
+            DEMO_MEDIA[7][1],
+            "À_Envoyer",
+            "",
+        ],
+    ]
+    incomplete_rows = [
+        row for row in rows if any(not str(value).strip() for value in row[:5])
+    ]
+    if (
+        len(rows) != 5
+        or len({row[0] for row in rows}) != 5
+        or incomplete_rows
+    ):
+        raise RuntimeError("Le dataset de démonstration contient une ligne incomplète.")
 
     worksheet = get_worksheet()
     worksheet.clear()
     worksheet.append_row(HEADERS, value_input_option="RAW")
-
     _MEDIA_CYCLE = itertools.cycle(DEMO_MEDIA)
-    first_type, first_media = _generate_next_payload()
-    first_row = [
-        "Ahlem",
-        DEMO_PHONE,
-        first_type,
-        first_media,
-        "À_Envoyer",
-        "",
-    ]
-    worksheet.append_row(first_row, value_input_option="RAW")
-    print("Feuille réinitialisée avec la première ligne (Ahlem).", flush=True)
+    for row in rows:
+        worksheet.append_row(row, value_input_option="RAW")
+    print("Feuille réinitialisée avec cinq lignes de démonstration.", flush=True)
 
 
 def _trim_old_sent_rows(worksheet: Any, clients: list[dict[str, Any]]) -> None:
@@ -111,7 +173,11 @@ def _trim_old_sent_rows(worksheet: Any, clients: list[dict[str, Any]]) -> None:
         print(f"Nettoyage : suppression de l'ancienne ligne {oldest_row}.", flush=True)
 
 
-def _mutate_existing_row(worksheet: Any, sent_rows: list[dict[str, Any]]) -> int:
+def _mutate_existing_row(
+    worksheet: Any,
+    sent_rows: list[dict[str, Any]],
+    demo_phone: str,
+) -> int:
     """Repasse une ligne Déjà_Envoyé en À_Envoyer sans modifier son Nom_Client."""
     target = random.choice(sent_rows)
     row_index = int(target["row_index"])
@@ -121,6 +187,7 @@ def _mutate_existing_row(worksheet: Any, sent_rows: list[dict[str, Any]]) -> int
     col_map = {name.strip(): idx + 1 for idx, name in enumerate(headers)}
 
     updates = {
+        "Telephone": demo_phone,
         "Type_Message": new_type,
         "Message": new_message,
         "Statut": "À_Envoyer",
@@ -138,13 +205,17 @@ def _mutate_existing_row(worksheet: Any, sent_rows: list[dict[str, Any]]) -> int
     return row_index
 
 
-def _add_random_message(worksheet: Any, clients: list[dict[str, Any]]) -> int:
+def _add_random_message(
+    worksheet: Any,
+    clients: list[dict[str, Any]],
+    demo_phone: str,
+) -> int:
     """Ajoute une nouvelle ligne avec un vrai prénom dans Google Sheets."""
     _trim_old_sent_rows(worksheet, clients)
 
     msg_type, content = _generate_next_payload()
     client_name = next(_NAME_CYCLE)
-    new_row = [client_name, DEMO_PHONE, msg_type, content, "À_Envoyer", ""]
+    new_row = [client_name, demo_phone, msg_type, content, "À_Envoyer", ""]
     worksheet.append_row(new_row, value_input_option="RAW")
 
     print(
@@ -168,15 +239,16 @@ def simulate_crm_cycle(
     ]
     row_index = None
     if not pending_rows or not send_messages:
+        demo_phone = _get_demo_phone()
         sent_rows = [
             client
             for client in clients
             if str(client.get("Statut") or "").strip() == "Déjà_Envoyé"
         ]
         if sent_rows and random.choice(["update", "add"]) == "update":
-            row_index = _mutate_existing_row(worksheet, sent_rows)
+            row_index = _mutate_existing_row(worksheet, sent_rows, demo_phone)
         else:
-            row_index = _add_random_message(worksheet, clients)
+            row_index = _add_random_message(worksheet, clients, demo_phone)
 
     if not send_messages:
         return row_index

@@ -51,6 +51,14 @@ def load_clients_df() -> pd.DataFrame:
         if column not in df.columns:
             df[column] = pd.Series(dtype="object")
 
+    non_empty_rows = (
+        df[SHEET_COLUMNS]
+        .fillna("")
+        .astype(str)
+        .apply(lambda column: column.str.strip().ne(""))
+        .any(axis=1)
+    )
+    df = df.loc[non_empty_rows].copy()
     return df.reindex(columns=[*SHEET_COLUMNS, "row_index"])
 
 
@@ -58,8 +66,6 @@ def get_dashboard_metrics(df: pd.DataFrame) -> dict[str, int]:
     """Calcule l'état de la file et le quota de messages du mois courant."""
     status = df.get("Statut", pd.Series("", index=df.index)).astype("string")
     status = status.str.strip().fillna("")
-    message = df.get("Message", pd.Series("", index=df.index)).astype("string")
-    message = message.str.strip().fillna("")
     date_envoi = df.get("Date_Envoi", pd.Series(index=df.index, dtype="object"))
     sent_dates = pd.to_datetime(
         date_envoi,
@@ -76,28 +82,31 @@ def get_dashboard_metrics(df: pd.DataFrame) -> dict[str, int]:
     )
 
     return {
-        "total_messages": len(df),
+        "total_clients": len(df),
         "messages_a_envoyer": int(pending.sum()),
         "messages_deja_envoyes": int(sent.sum()),
-        "lignes_vides_ignorees": int((pending & message.eq("")).sum()),
         "quota_mensuel_utilise": int((sent & current_month).sum()),
         "quota_mensuel_max": MAX_MONTHLY_MESSAGES,
     }
 
 
 def filter_by_statuses(
-    df: pd.DataFrame, statuses: Sequence[str]
+    df: pd.DataFrame, statuses: Sequence[str] | None
 ) -> pd.DataFrame:
     """Retourne une copie du DataFrame limitée aux statuts sélectionnés."""
+    if not statuses:
+        return df.copy()
     if "Statut" not in df.columns:
         return df.iloc[0:0].copy()
     return df.loc[df["Statut"].isin(statuses)].copy()
 
 
 def filter_by_message_types(
-    df: pd.DataFrame, message_types: Sequence[str]
+    df: pd.DataFrame, message_types: Sequence[str] | None
 ) -> pd.DataFrame:
     """Retourne une copie du DataFrame limitée aux types de message sélectionnés."""
+    if not message_types:
+        return df.copy()
     if "Type_Message" not in df.columns:
         return df.iloc[0:0].copy()
     return df.loc[df["Type_Message"].isin(message_types)].copy()

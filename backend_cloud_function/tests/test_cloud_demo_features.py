@@ -5,6 +5,8 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
+import pandas as pd
+
 PROJECT_DIR = Path(__file__).resolve().parents[2]
 BACKEND_DIR = PROJECT_DIR / "backend_cloud_function"
 for module_path in (PROJECT_DIR, BACKEND_DIR):
@@ -12,6 +14,7 @@ for module_path in (PROJECT_DIR, BACKEND_DIR):
         sys.path.insert(0, str(module_path))
 
 import config
+from frontend_streamlit import data_manager
 import rules_engine
 import sheets_api
 import simulate_crm
@@ -128,6 +131,84 @@ class CloudConfigurationTests(unittest.TestCase):
             "",
         ])
         self.assertEqual(worksheet.rows[1][-1], "Message de contexte")
+
+
+class DashboardDataTests(unittest.TestCase):
+    def test_load_clients_drops_completely_empty_rows(self) -> None:
+        rows = [
+            {
+                "Nom_Client": "",
+                "Telephone": "",
+                "Type_Message": "",
+                "Message": "",
+                "Statut": "",
+                "Date_Envoi": "",
+                "row_index": 2,
+            },
+            {
+                "Nom_Client": "Sara",
+                "Telephone": "212600000001",
+                "Type_Message": "link",
+                "Message": "https://example.com",
+                "Statut": "À_Envoyer",
+                "Date_Envoi": "",
+                "row_index": 3,
+            },
+        ]
+        with patch.object(data_manager, "get_all_clients", return_value=rows):
+            clients_df = data_manager.load_clients_df()
+
+        self.assertEqual(clients_df["Nom_Client"].tolist(), ["Sara"])
+        self.assertEqual(clients_df["row_index"].tolist(), [3])
+        metrics = data_manager.get_dashboard_metrics(clients_df)
+        self.assertEqual(metrics["total_clients"], 1)
+        self.assertNotIn("lignes_vides_ignorees", metrics)
+
+    def test_empty_status_and_type_filters_keep_all_rows(self) -> None:
+        clients_df = pd.DataFrame(
+            [
+                {"Nom_Client": "Video pending", "Statut": "À_Envoyer", "Type_Message": "video"},
+                {"Nom_Client": "Link pending", "Statut": "À_Envoyer", "Type_Message": "link"},
+                {"Nom_Client": "Video sent", "Statut": "Déjà_Envoyé", "Type_Message": "video"},
+            ]
+        )
+
+        self.assertEqual(
+            data_manager.filter_by_statuses(clients_df, []).index.tolist(),
+            clients_df.index.tolist(),
+        )
+        self.assertEqual(
+            data_manager.filter_by_statuses(clients_df, None).index.tolist(),
+            clients_df.index.tolist(),
+        )
+        self.assertEqual(
+            data_manager.filter_by_message_types(clients_df, []).index.tolist(),
+            clients_df.index.tolist(),
+        )
+        self.assertEqual(
+            data_manager.filter_by_message_types(clients_df, None).index.tolist(),
+            clients_df.index.tolist(),
+        )
+
+    def test_status_and_type_filters_work_independently(self) -> None:
+        clients_df = pd.DataFrame(
+            [
+                {"Nom_Client": "Video pending", "Statut": "À_Envoyer", "Type_Message": "video"},
+                {"Nom_Client": "Link pending", "Statut": "À_Envoyer", "Type_Message": "link"},
+                {"Nom_Client": "Video sent", "Statut": "Déjà_Envoyé", "Type_Message": "video"},
+            ]
+        )
+
+        pending = data_manager.filter_by_statuses(clients_df, ["À_Envoyer"])
+        pending = data_manager.filter_by_message_types(pending, [])
+        videos = data_manager.filter_by_statuses(clients_df, [])
+        videos = data_manager.filter_by_message_types(videos, ["video"])
+
+        self.assertEqual(
+            pending["Nom_Client"].tolist(),
+            ["Video pending", "Link pending"],
+        )
+        self.assertEqual(videos["Nom_Client"].tolist(), ["Video pending", "Video sent"])
 
 
 class WhatsAppDriveTests(unittest.TestCase):
@@ -330,13 +411,32 @@ class TargetedSendTests(unittest.TestCase):
 
 
 class CrmSimulationTests(unittest.TestCase):
-    def test_reset_starts_with_first_drive_media_and_correct_type(self) -> None:
+    def test_reset_creates_five_complete_client_rows_with_mixed_statuses(self) -> None:
         worksheet = FakeWorksheet()
-        with patch.object(simulate_crm, "get_worksheet", return_value=worksheet):
+        with (
+            patch.object(simulate_crm, "get_worksheet", return_value=worksheet),
+            patch.object(
+                simulate_crm,
+                "get_secret",
+                return_value="+212 600-000001",
+            ),
+        ):
             simulate_crm.reset_demo_sheet()
 
-        self.assertEqual(worksheet.rows[1][2:4], list(simulate_crm.DEMO_MEDIA[0]))
-        self.assertEqual(worksheet.rows[1][4], "À_Envoyer")
+        clients = worksheet.rows[1:]
+        self.assertEqual(len(clients), 5)
+        self.assertEqual(
+            {row[4] for row in clients},
+            {"Déjà_Envoyé", "À_Envoyer"},
+        )
+        self.assertEqual(sum(row[4] == "Déjà_Envoyé" for row in clients), 2)
+        self.assertEqual(sum(row[4] == "À_Envoyer" for row in clients), 3)
+        self.assertEqual({row[1] for row in clients}, {"212600000001"})
+        self.assertTrue(all(all(value.strip() for value in row[:5]) for row in clients))
+        self.assertEqual(
+            {row[2] for row in clients},
+            {"texte", "image", "video", "document", "link"},
+        )
 
     def test_simulation_cycles_through_all_demo_media(self) -> None:
         worksheet = FakeWorksheet()
@@ -344,6 +444,11 @@ class CrmSimulationTests(unittest.TestCase):
         with (
             patch.object(simulate_crm, "get_worksheet", return_value=worksheet),
             patch.object(simulate_crm, "get_all_clients", return_value=[]),
+            patch.object(
+                simulate_crm,
+                "get_secret",
+                return_value="212 600-000001",
+            ),
             patch.object(simulate_crm, "process_all_clients") as process_all_clients,
             patch.object(
                 simulate_crm,
@@ -360,8 +465,29 @@ class CrmSimulationTests(unittest.TestCase):
             [row[2:4] for row in worksheet.rows[1:]],
             [list(media) for media in simulate_crm.DEMO_MEDIA],
         )
+        self.assertTrue(
+            all(
+                all(str(value).strip() for value in row[:5])
+                for row in worksheet.rows[1:]
+            )
+        )
+        self.assertTrue(
+            all(row[1] == "212600000001" for row in worksheet.rows[1:])
+        )
         self.assertEqual(appended_row_indices, list(range(2, 2 + len(simulate_crm.DEMO_MEDIA))))
         process_all_clients.assert_not_called()
+
+    def test_simulation_requires_primary_demo_phone_in_secrets(self) -> None:
+        worksheet = FakeWorksheet()
+        with (
+            patch.object(simulate_crm, "get_worksheet", return_value=worksheet),
+            patch.object(simulate_crm, "get_all_clients", return_value=[]),
+            patch.object(simulate_crm, "get_secret", return_value=None),
+        ):
+            with self.assertRaisesRegex(RuntimeError, "DEMO_PHONE_1"):
+                simulate_crm.simulate_crm_cycle(send_messages=False)
+
+        self.assertEqual(len(worksheet.rows), 1)
 
 
 class LinkMessageTests(unittest.TestCase):
@@ -410,7 +536,7 @@ class LinkMessageTests(unittest.TestCase):
                     patch.object(
                         rules_engine,
                         "build_personalized_payload",
-                        return_value=("Bonjour Sara, voici le catalogue CRM.", ""),
+                        return_value=("texte automatique", ""),
                     ) as build_payload,
                     patch.object(
                         rules_engine,
@@ -424,19 +550,217 @@ class LinkMessageTests(unittest.TestCase):
                     stats = rules_engine.process_all_clients()
 
                 self.assertEqual(stats["envoyes"], 1)
-                self.assertEqual(
-                    build_payload.call_args.args,
-                    ("Sara", "texte", "Voici le catalogue CRM."),
-                )
+                build_payload.assert_not_called()
                 self.assertEqual(
                     send_link.call_args.args,
                     (
                         "212600000001",
-                        "Bonjour Sara, voici le catalogue CRM.",
+                        "Voici le catalogue CRM.",
                         "https://www.hubspot.com/products/crm",
                     ),
                 )
                 send_media.assert_not_called()
+
+    def test_media_context_is_sent_exactly_without_automatic_intro(self) -> None:
+        for media_type, payload_type in (
+            ("video", "video"),
+            ("image", "image"),
+            ("document", "pdf"),
+        ):
+            client = {
+                "Statut": "À_Envoyer",
+                "Message": "https://example.com/media",
+                "Telephone": "212600000001",
+                "Type_Message": media_type,
+                "Nom_Client": "Sara",
+                "Contexte": "  Message exact, sans introduction.  ",
+                "row_index": 2,
+            }
+            with self.subTest(media_type=media_type):
+                with (
+                    patch.object(rules_engine, "get_all_clients", return_value=[client]),
+                    patch.object(
+                        rules_engine,
+                        "build_personalized_payload",
+                        return_value=("https://example.com/media", "intro automatique"),
+                    ) as build_payload,
+                    patch.object(
+                        rules_engine,
+                        "send_media_message",
+                        return_value={"success": True, "response": {}},
+                    ) as send_media,
+                    patch.object(rules_engine, "update_client"),
+                    patch.object(rules_engine.time, "sleep"),
+                ):
+                    stats = rules_engine.process_all_clients()
+
+                self.assertEqual(stats["envoyes"], 1)
+                build_payload.assert_called_once_with(
+                    "Sara",
+                    payload_type,
+                    "https://example.com/media",
+                )
+                self.assertEqual(
+                    send_media.call_args.args,
+                    (
+                        "212600000001",
+                        media_type,
+                        "https://example.com/media",
+                    ),
+                )
+                self.assertEqual(
+                    send_media.call_args.kwargs,
+                    {"caption": "Message exact, sans introduction."},
+                )
+
+    def test_text_context_is_sent_as_the_exact_message(self) -> None:
+        client = {
+            "Statut": "À_Envoyer",
+            "Message": "",
+            "Telephone": "212600000001",
+            "Type_Message": "text",
+            "Nom_Client": "Sara",
+            "Contexte": "  Texte exact.  ",
+            "row_index": 2,
+        }
+        with (
+            patch.object(rules_engine, "get_all_clients", return_value=[client]),
+            patch.object(rules_engine, "build_personalized_payload") as build_payload,
+            patch.object(
+                rules_engine,
+                "send_media_message",
+                return_value={"success": True, "response": {}},
+            ) as send_media,
+            patch.object(rules_engine, "update_client"),
+            patch.object(rules_engine.time, "sleep"),
+        ):
+            stats = rules_engine.process_all_clients()
+
+        self.assertEqual(stats["envoyes"], 1)
+        build_payload.assert_not_called()
+        self.assertEqual(
+            send_media.call_args.args,
+            ("212600000001", "texte", "Texte exact."),
+        )
+        self.assertEqual(send_media.call_args.kwargs, {})
+
+    def test_empty_context_keeps_the_automatic_media_caption(self) -> None:
+        client = {
+            "Statut": "À_Envoyer",
+            "Message": "https://example.com/video.mp4",
+            "Telephone": "212600000001",
+            "Type_Message": "video",
+            "Nom_Client": "Sara",
+            "Contexte": "   ",
+            "row_index": 2,
+        }
+        with (
+            patch.object(rules_engine, "get_all_clients", return_value=[client]),
+            patch.object(
+                rules_engine,
+                "build_personalized_payload",
+                return_value=("https://example.com/video.mp4", "Bonjour Sara, intro auto."),
+            ) as build_payload,
+            patch.object(
+                rules_engine,
+                "send_media_message",
+                return_value={"success": True, "response": {}},
+            ) as send_media,
+            patch.object(rules_engine, "update_client"),
+            patch.object(rules_engine.time, "sleep"),
+        ):
+            stats = rules_engine.process_all_clients()
+
+        self.assertEqual(stats["envoyes"], 1)
+        build_payload.assert_called_once()
+        self.assertEqual(
+            send_media.call_args.kwargs,
+            {"caption": "Bonjour Sara, intro auto."},
+        )
+
+    def test_empty_link_context_keeps_the_automatic_message(self) -> None:
+        client = {
+            "Statut": "À_Envoyer",
+            "Message": "https://example.com/catalogue",
+            "Telephone": "212600000001",
+            "Type_Message": "link",
+            "Nom_Client": "Sara",
+            "Contexte": "",
+            "row_index": 2,
+        }
+        with (
+            patch.object(rules_engine, "get_all_clients", return_value=[client]),
+            patch.object(
+                rules_engine,
+                "build_personalized_payload",
+                return_value=("Bonjour Sara, découvrez notre catalogue.", ""),
+            ) as build_payload,
+            patch.object(
+                rules_engine,
+                "send_link_message",
+                return_value={"success": True, "response": {}},
+            ) as send_link,
+            patch.object(rules_engine, "update_client"),
+            patch.object(rules_engine.time, "sleep"),
+        ):
+            stats = rules_engine.process_all_clients()
+
+        self.assertEqual(stats["envoyes"], 1)
+        build_payload.assert_called_once_with(
+            "Sara",
+            "texte",
+            "Découvrez notre catalogue.",
+        )
+        self.assertEqual(
+            send_link.call_args.args,
+            (
+                "212600000001",
+                "Bonjour Sara, découvrez notre catalogue.",
+                "https://example.com/catalogue",
+            ),
+        )
+
+    def test_empty_text_context_keeps_the_automatic_message(self) -> None:
+        client = {
+            "Statut": "À_Envoyer",
+            "Message": "Découvrez notre offre.",
+            "Telephone": "212600000001",
+            "Type_Message": "text",
+            "Nom_Client": "Sara",
+            "Contexte": "",
+            "row_index": 2,
+        }
+        with (
+            patch.object(rules_engine, "get_all_clients", return_value=[client]),
+            patch.object(
+                rules_engine,
+                "build_personalized_payload",
+                return_value=("Bonjour Sara, découvrez notre offre.", ""),
+            ) as build_payload,
+            patch.object(
+                rules_engine,
+                "send_media_message",
+                return_value={"success": True, "response": {}},
+            ) as send_media,
+            patch.object(rules_engine, "update_client"),
+            patch.object(rules_engine.time, "sleep"),
+        ):
+            stats = rules_engine.process_all_clients()
+
+        self.assertEqual(stats["envoyes"], 1)
+        build_payload.assert_called_once_with(
+            "Sara",
+            "texte",
+            "Découvrez notre offre.",
+        )
+        self.assertEqual(
+            send_media.call_args.args,
+            (
+                "212600000001",
+                "texte",
+                "Bonjour Sara, découvrez notre offre.",
+            ),
+        )
 
 
 if __name__ == "__main__":
